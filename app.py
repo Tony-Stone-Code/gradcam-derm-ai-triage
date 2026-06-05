@@ -4,6 +4,7 @@ import pandas as pd
 import plotly.express as px
 from PIL import Image
 import os
+import cv2
 
 from inference import InferenceEngine, CLASSES
 from xai_utils import make_gradcam_heatmap, overlay_heatmap
@@ -34,30 +35,108 @@ def load_engine():
 
 engine, available_models, has_rf = load_engine()
 
-# OOD Rejection Thresholds
-CONFIDENCE_THRESHOLD = 0.70       # Minimum top-class probability
-ENTROPY_THRESHOLD = 1.2           # Maximum allowed entropy (uniform over 7 classes = 1.946)
-NV_CONFIDENCE_THRESHOLD = 0.85    # Higher bar for NV since the model defaults to it on any skin-like texture
+# =============================================
+# LAYER 1: Pre-Model Image Sanity Check
+# Catches obviously invalid inputs (black screens,
+# solid colors, non-skin objects) BEFORE burning
+# GPU time on model inference.
+# =============================================
+MIN_PIXEL_STD = 15        # Images with std < 15 are nearly uniform (black/white/solid)
+MIN_EDGE_DENSITY = 0.01   # Images with < 1% edge pixels are featureless blobs
+MIN_SKIN_RATIO = 0.15     # At least 15% of pixels must be in broad skin-tone range
 
-def is_valid_prediction(probs):
-    """Check if the prediction looks like a genuine skin lesion or random noise.
+def is_valid_image(pil_image):
+    """Check basic image statistics before sending to the model.
+    Returns (is_valid, reason_string).
+    """
+    img_array = np.array(pil_image.convert("RGB").resize((224, 224)))
     
-    Uses three gates:
-    1. Confidence Gate: max probability must exceed 70%
-    2. Entropy Gate: Shannon entropy must be below 1.2 (low spread)
-    3. NV Bias Gate: if the top prediction is NV (the dominant training class),
-       require 85% confidence to prevent the model from defaulting to NV
-       on non-dermatoscopic images (e.g., faces, random objects)
+    # Check 1: Pixel variance — catches black screens, white screens, solid colors
+    pixel_std = np.std(img_array)
+    if pixel_std < MIN_PIXEL_STD:
+        return False, f"Image is nearly uniform (pixel std: {pixel_std:.1f}). This does not appear to be a photograph."
+    
+    # Check 2: Edge density — catches featureless blobs (blank walls, sky photos)
+    gray = np.mean(img_array, axis=2).astype(np.uint8)
+    gx = np.abs(np.diff(gray.astype(float), axis=1))
+    gy = np.abs(np.diff(gray.astype(float), axis=0))
+    edges_x = np.sum(gx > 20) / gx.size
+    edges_y = np.sum(gy > 20) / gy.size
+    edge_density = (edges_x + edges_y) / 2
+    if edge_density < MIN_EDGE_DENSITY:
+        return False, f"Image lacks sufficient visual detail (edge density: {edge_density*100:.2f}%). This does not appear to be a medical photograph."
+    
+    # Check 3: Skin-tone prevalence — catches non-skin objects (mousepads, electronics, etc.)
+    # Dermatoscopic images always have skin-colored pixels. Even dark skin has warm HSV hue.
+    # HSV in OpenCV: H=0-180, S=0-255, V=0-255
+    hsv = cv2.cvtColor(img_array, cv2.COLOR_RGB2HSV)
+    h, s, v = hsv[:,:,0], hsv[:,:,1], hsv[:,:,2]
+    
+    # Broad skin-tone mask covering all skin colors (very light to very dark)
+    # Hue 0-25 covers pinks, reds, oranges, browns (most skin tones)
+    # Hue 160-180 covers reddish/pinkish tones (flushed skin, vascular lesions)
+    warm_hue = (h <= 25) | (h >= 160)
+    min_saturation = s >= 10       # Not completely gray
+    min_brightness = v >= 20       # Not completely black
+    
+    skin_mask = warm_hue & min_saturation & min_brightness
+    skin_ratio = np.sum(skin_mask) / skin_mask.size
+    
+    if skin_ratio < MIN_SKIN_RATIO:
+        return False, f"Image does not contain sufficient skin-toned regions ({skin_ratio*100:.1f}% detected, minimum {MIN_SKIN_RATIO*100:.0f}% required). This does not appear to be a dermatoscopic photograph."
+    
+    return True, ""
+
+# =============================================
+# LAYER 2: Post-Model Confidence Check
+# Method-aware thresholds — moderate balance between
+# catching non-skin objects and accepting borderline lesions.
+# =============================================
+
+# Single Model
+CONFIDENCE_THRESHOLD = 0.40
+ENTROPY_THRESHOLD = 1.65
+NV_CONFIDENCE_THRESHOLD = 0.50
+
+# Ensemble (Weighted/Stacking)
+ENSEMBLE_CONFIDENCE_THRESHOLD = 0.25
+ENSEMBLE_ENTROPY_THRESHOLD = 1.75
+ENSEMBLE_NV_CONFIDENCE_THRESHOLD = 0.35
+
+# Rank-Based (Borda) — margin check only
+RANK_MARGIN_THRESHOLD = 0.005
+
+def is_valid_prediction(probs, method="single"):
+    """Check if the model's output looks like a genuine skin lesion prediction.
+    
+    Uses method-aware thresholds:
+    - Single model: standard confidence + entropy gates
+    - Weighted/Stacking ensemble: lower confidence + entropy gates
+    - Rank-Based (Borda): margin-based gate since max confidence is capped at ~28.6%
     """
     max_conf = np.max(probs)
     pred_idx = np.argmax(probs)
     entropy = -np.sum(probs * np.log(probs + 1e-10))
     
-    # Gate 3: NV bias correction
-    if CLASSES[pred_idx] == 'nv' and max_conf < NV_CONFIDENCE_THRESHOLD:
+    if method == "rank":
+        sorted_probs = np.sort(probs)[::-1]
+        margin = sorted_probs[0] - sorted_probs[1]
+        return margin >= RANK_MARGIN_THRESHOLD, max_conf, entropy
+    
+    elif method == "ensemble":
+        conf_thresh = ENSEMBLE_CONFIDENCE_THRESHOLD
+        ent_thresh = ENSEMBLE_ENTROPY_THRESHOLD
+        nv_thresh = ENSEMBLE_NV_CONFIDENCE_THRESHOLD
+    else:
+        conf_thresh = CONFIDENCE_THRESHOLD
+        ent_thresh = ENTROPY_THRESHOLD
+        nv_thresh = NV_CONFIDENCE_THRESHOLD
+    
+    # Gate: NV bias correction
+    if CLASSES[pred_idx] == 'nv' and max_conf < nv_thresh:
         return False, max_conf, entropy
     
-    return max_conf >= CONFIDENCE_THRESHOLD and entropy <= ENTROPY_THRESHOLD, max_conf, entropy
+    return max_conf >= conf_thresh and entropy <= ent_thresh, max_conf, entropy
 
 # Sidebar: Navigation & Author Info
 with st.sidebar:
@@ -169,30 +248,57 @@ elif page == "Diagnostic Tool":
         if st.button("Analyze Image", type="primary"):
             with st.spinner("Analyzing image features..."):
                 try:
+                    # 0. Pre-Model Image Sanity Check (Layer 1)
+                    img_valid, img_reason = is_valid_image(image)
+                    if not img_valid:
+                        st.error("**Image Rejected: Not a Valid Input**")
+                        st.markdown(f"""
+                        {img_reason}
+                        
+                        **Please ensure:**
+                        * The image is a close-up dermatoscopic photograph of a skin lesion.
+                        * The image is well-lit and in focus.
+                        * The lesion is clearly visible and centered in the frame.
+                        """)
+                        st.stop()
+                    
                     # 1. Inference Logic
                     if selected_mode in available_models:
                         probs, raw_array = engine.predict_single_model(image, selected_mode)
-                        xai_model = engine._get_or_load_model(selected_mode)
                     elif selected_mode == "Ensemble: Weighted Soft-Voting":
                         probs = engine.predict_weighted_voting(image)
-                        xai_model = engine._get_or_load_model(available_models[0])
                     elif selected_mode == "Ensemble: Rank-Based Voting":
                         probs = engine.predict_rank_based(image)
-                        xai_model = engine._get_or_load_model(available_models[0])
                     elif selected_mode == "Ensemble: Stacking (Random Forest)":
                         probs = engine.predict_stacking(image)
-                        xai_model = engine._get_or_load_model(available_models[0])
                     
                     # 2. OOD Rejection Gate
-                    is_valid, max_conf, entropy = is_valid_prediction(probs)
+                    if selected_mode in available_models:
+                        ood_method = "single"
+                    elif selected_mode == "Ensemble: Rank-Based Voting":
+                        ood_method = "rank"
+                    else:
+                        ood_method = "ensemble"
+                    is_valid, max_conf, entropy = is_valid_prediction(probs, method=ood_method)
                     
                     if not is_valid:
                         st.error("**Image Rejected: Not a Valid Dermatoscopic Skin Lesion**")
-                        st.markdown(f"""
-                        The uploaded image does not appear to contain a recognizable skin lesion. 
-                        The model's prediction confidence ({max_conf*100:.1f}%) is too low and/or the probability 
-                        distribution is too uniform (entropy: {entropy:.2f}) to produce a reliable diagnosis.
+                        if ood_method == "rank":
+                            sorted_probs = np.sort(probs)[::-1]
+                            margin = sorted_probs[0] - sorted_probs[1]
+                            st.markdown(f"""
+                            The uploaded image does not appear to contain a recognizable skin lesion. 
+                            For rank-based voting, the margin between the top two predictions ({margin*100:.1f}%) is too small 
+                            to produce a reliable diagnosis.
+                            """)
+                        else:
+                            st.markdown(f"""
+                            The uploaded image does not appear to contain a recognizable skin lesion. 
+                            The model's prediction confidence ({max_conf*100:.1f}%) is too low and/or the probability 
+                            distribution is too uniform (entropy: {entropy:.2f}) to produce a reliable diagnosis.
+                            """)
                         
+                        st.markdown("""
                         **Please ensure:**
                         * The image is a close-up dermatoscopic photograph of a skin lesion.
                         * The image is well-lit and in focus.
@@ -200,9 +306,43 @@ elif page == "Diagnostic Tool":
                         """)
                     else:
                         # 3. XAI Logic (Grad-CAM)
-                        processed_img, raw_array = engine.preprocess_image(image, available_models[0])
-                        heatmap = make_gradcam_heatmap(processed_img, xai_model)
-                        overlay = overlay_heatmap(raw_array, heatmap)
+                        is_ensemble = selected_mode not in available_models
+                        
+                        if is_ensemble:
+                            # Generate Grad-CAM from ALL models for ensemble explainability
+                            model_heatmaps = {}
+                            model_overlays = {}
+                            all_heatmaps = []
+                            
+                            # Display-friendly names
+                            display_names = {
+                                "vgg16_best": "VGG16",
+                                "resnet50_final": "ResNet50",
+                                "mobilenetv2_final": "MobileNetV2",
+                                "efficientnetb0_best": "EfficientNetB0"
+                            }
+                            
+                            for model_name in available_models:
+                                processed_img, raw_array = engine.preprocess_image(image, model_name)
+                                model_obj = engine._get_or_load_model(model_name)
+                                heatmap = make_gradcam_heatmap(processed_img, model_obj)
+                                overlay = overlay_heatmap(raw_array, heatmap)
+                                
+                                friendly_name = display_names.get(model_name, model_name)
+                                model_heatmaps[friendly_name] = heatmap
+                                model_overlays[friendly_name] = overlay
+                                # Resize heatmap to common size for averaging
+                                all_heatmaps.append(cv2.resize(heatmap, (224, 224)))
+                            
+                            # Compute pixel-averaged ensemble heatmap
+                            avg_heatmap = np.mean(np.array(all_heatmaps), axis=0)
+                            avg_overlay = overlay_heatmap(raw_array, avg_heatmap)
+                        else:
+                            # Single model: one heatmap
+                            processed_img, raw_array = engine.preprocess_image(image, selected_mode)
+                            xai_model = engine._get_or_load_model(selected_mode)
+                            heatmap = make_gradcam_heatmap(processed_img, xai_model)
+                            overlay = overlay_heatmap(raw_array, heatmap)
                         
                         # Results UI (Tabs)
                         tab_diag, tab_prob, tab_xai, tab_impact = st.tabs(["Diagnosis", "Probabilities", "Explainability (Grad-CAM)", "Project Impact"])
@@ -229,8 +369,31 @@ elif page == "Diagnostic Tool":
                             
                         with tab_xai:
                             st.markdown("### Gradient-weighted Class Activation Mapping (Grad-CAM)")
-                            st.markdown("The heatmap highlights the specific pixel regions the Convolutional Neural Network focused on to make its prediction. Red indicates high activation.")
-                            st.image(overlay, caption=f"Grad-CAM overlay", width=400)
+                            st.markdown("The heatmap highlights the specific pixel regions each CNN focused on to make its prediction. **Red = high activation**.")
+                            
+                            if is_ensemble:
+                                # Show averaged ensemble heatmap first
+                                st.markdown("#### 🔬 Ensemble Attention (Pixel-Averaged)")
+                                st.markdown("This heatmap averages the attention of all four CNNs into a single collective view of what the ensemble focused on.")
+                                st.image(avg_overlay, caption="Ensemble Averaged Grad-CAM", width=400)
+                                
+                                st.markdown("---")
+                                
+                                # Show individual model heatmaps side-by-side
+                                st.markdown("#### 🧠 Individual Model Attention Maps")
+                                st.markdown("Each model may focus on different features. Comparing them reveals which visual patterns each architecture prioritizes.")
+                                
+                                names = list(model_overlays.keys())
+                                # Display in rows of 2
+                                for i in range(0, len(names), 2):
+                                    cols = st.columns(2)
+                                    for j, col in enumerate(cols):
+                                        if i + j < len(names):
+                                            name = names[i + j]
+                                            with col:
+                                                st.image(model_overlays[name], caption=f"{name} Grad-CAM", width=300)
+                            else:
+                                st.image(overlay, caption=f"Grad-CAM overlay — {selected_mode}", width=400)
                             
                         with tab_impact:
                             st.markdown("### Project Context and Clinical Impact")

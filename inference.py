@@ -8,10 +8,18 @@ import joblib
 CLASSES = ['akiec', 'bcc', 'bkl', 'df', 'mel', 'nv', 'vasc']
 IMG_SIZE = (224, 224)
 
+# Mapping from JSON weight names to actual model file names
+NAME_MAP = {
+    "VGG16": "vgg16_best",
+    "ResNet50": "resnet50_final",
+    "MobileNetV2": "mobilenetv2_final",
+    "EfficientNetB0": "efficientnetb0_best"
+}
+
 class InferenceEngine:
     def __init__(self, models_dir="models"):
         self.models_dir = models_dir
-        self.models = {}  # Cache for loaded models
+        self.models = {}
         self.meta_model = None
         self.ensemble_weights = None
 
@@ -20,7 +28,6 @@ class InferenceEngine:
         available_models = []
         has_rf = False
         
-        # Check for stacking ensemble
         rf_path = os.path.join(self.models_dir, 'stacking_ensemble', 'meta_rf.pkl')
         if os.path.exists(rf_path):
             has_rf = True
@@ -36,7 +43,10 @@ class InferenceEngine:
         return available_models, has_rf
 
     def _get_or_load_model(self, model_name):
-        """Lazily loads a model into memory only when requested to prevent boot timeouts."""
+        """Lazily loads a model into memory only when requested."""
+        # Resolve friendly name to actual filename if needed
+        model_name = NAME_MAP.get(model_name, model_name)
+        
         if model_name not in self.models:
             print(f"Loading {model_name} into memory...")
             path = os.path.join(self.models_dir, f"{model_name}.keras")
@@ -53,6 +63,7 @@ class InferenceEngine:
 
     def preprocess_image(self, img, model_name):
         """Preprocesses PIL Image depending on the model."""
+        img = img.convert('RGB')
         img_resized = img.resize(IMG_SIZE)
         img_array = image.img_to_array(img_resized)
         raw_array = np.copy(img_array)
@@ -88,11 +99,21 @@ class InferenceEngine:
                 self.ensemble_weights = {m: 1.0/len(available) for m in available}
 
         final_probs = np.zeros(len(CLASSES))
+        total_weights = np.zeros(len(CLASSES))
+
         for model_name, weight in self.ensemble_weights.items():
-            probs, _ = self.predict_single_model(img, model_name)
-            final_probs += probs * weight
+            actual_name = NAME_MAP.get(model_name, model_name)
+            probs, _ = self.predict_single_model(img, actual_name)
             
-        return final_probs / np.sum(list(self.ensemble_weights.values()))
+            if isinstance(weight, dict):
+                w_array = np.array([weight.get(c, 1.0) for c in CLASSES])
+            else:
+                w_array = np.array([weight] * len(CLASSES))
+                
+            final_probs += probs * w_array
+            total_weights += w_array
+            
+        return final_probs / total_weights
 
     def predict_rank_based(self, img):
         available_models, _ = self.get_available_models()

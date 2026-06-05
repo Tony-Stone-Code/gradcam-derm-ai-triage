@@ -56,9 +56,18 @@ Ensembling is the process of combining multiple different AI models to make a si
 
 The softmax function used in the final layer of a classification neural network always produces probabilities that sum to exactly 1.0. This is a fundamental mathematical constraint, not an indication of genuine confidence. If a user uploads a photograph of a cat, a car, or a blank white image, the model will still distribute 100% of its probability across the seven skin lesion classes and return a "diagnosis." Without additional safeguards, the system has no ability to say "I do not know what this is."
 
-### The Solution: A Three-Gate Validation System
+### The Solution: A Two-Layer OOD Defence
 
-Before displaying any result, the system evaluates the model's output probabilities against three independent checks. All three must pass for a prediction to be accepted.
+To combat this, the system implements a robust two-layer rejection mechanism:
+
+#### Layer 1: Pre-Model Image Sanity Check (Model-Free)
+This layer acts as a fast, first line of defence before the AI model even turns on. It uses basic computer vision math to reject completely irrelevant images without wasting computing power:
+- **Pixel Standard Deviation (<15)**: Rejects images that are completely solid colors, pure black, or pure white.
+- **Edge Density (<1%)**: Rejects images that are too smooth or featureless, like blank walls or blurred gradients.
+- **Skin-Tone Prevalence via HSV (<15%)**: Looks for basic "warm hues" associated with skin. If less than 15% of the image has these hues, it rejects the image. This catches non-skin objects like calculators, plants, or mousepads.
+
+#### Layer 2: Post-Model Confidence Check
+If an image looks enough like skin to pass Layer 1, the AI model processes it. The system then evaluates the model's output probabilities against three independent checks. All three must pass for a prediction to be accepted.
 
 1. **NV Bias Correction (85% threshold for NV)**: If the model's top prediction is NV (Melanocytic Nevus), the system demands at least 85% confidence before accepting it. This gate exists because the HAM10000 training set is approximately 67% NV, which creates a massive class prior bias in the learned softmax distribution. In practice, this means the model "sees" skin-like texture in almost any input — including photographs of human faces, bare arms, or random skin — and defaults to NV with moderate confidence (typically 60--70%). The 85% threshold forces the model to be extremely certain before an NV classification is permitted, preventing the dominant training class from acting as a catch-all for non-lesion images.
 

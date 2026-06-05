@@ -43,13 +43,31 @@ To resolve this mathematically, we built a **Random Forest Stacking Ensemble**. 
 ### Q8: Your model predicts a diagnosis even when the input is not a skin image. How did you handle this?
 **Answer**: This is a fundamental limitation of the softmax activation function. Because softmax always produces probabilities that sum to 1.0, the model is mathematically forced to distribute 100% of its confidence across the seven known skin lesion classes, regardless of whether the input is actually a skin lesion. A photograph of a car, a pet, or a blank image will still receive a seemingly confident diagnosis.
 
-To address this, we implemented a **three-gate Out-of-Distribution (OOD) Rejection mechanism** in the inference pipeline. Before any prediction is displayed to the user, the system evaluates three independent checks:
+To address this, we implemented a **Two-Layer Out-of-Distribution (OOD) Defence Architecture**.
 
-1. **NV Bias Correction (85% for NV)**: If the model's top prediction is NV (Melanocytic Nevus), the system requires at least 85% confidence before accepting it. The HAM10000 dataset is approximately 67% NV, which creates a strong prior bias causing the model to default to NV on any skin-like texture — including human faces, arms, or other non-lesion photographs. The elevated 85% threshold prevents this dominant class from acting as a catch-all.
-2. **Confidence Threshold (70%)**: The system examines the highest predicted probability across all seven classes. If no single class exceeds 70%, the model has failed to identify a dominant candidate, and the input is rejected. The threshold was raised from 50% to 70% because genuine dermatoscopic lesions should produce strong classifier activation.
-3. **Shannon Entropy Check (threshold: 1.2)**: The system computes the Shannon Entropy of the probability distribution using H = -sum(p * log(p)). A uniform distribution over 7 classes yields the theoretical maximum entropy of log(7) = 1.946. If the computed entropy exceeds 1.2, the model's uncertainty is too high, and the input is rejected. The threshold was tightened from 1.6 to 1.2 to enforce a stricter spread requirement.
+**Layer 1: Pre-Model Image Sanity Check**
+This layer runs in milliseconds before loading the heavy ML models into memory. It evaluates three rapid, statistical image metrics to discard egregiously invalid inputs immediately:
+1. **Pixel Variance**: Rejects mathematically uniform images such as solid colours, black screens, or obstructed camera lenses.
+2. **Edge Density**: Rejects structurally featureless images (e.g., blank walls or clear sky) by evaluating high-frequency spatial gradients.
+3. **HSV Skin-Tone Prevalence**: Rejects structurally complex non-skin objects like calculators, keyboards, and mousepads by transforming the image into the HSV color space and requiring at least 15% of pixels to fall within a broad, scientifically established skin-tone hue range.
 
-All three conditions must be satisfied for a prediction to be accepted. When rejection triggers, the user sees a red error banner reading "Image Rejected: Not a Valid Dermatoscopic Skin Lesion" along with guidance to upload a properly captured dermatoscopic image. No diagnosis, confidence score, or Grad-CAM heatmap is shown.
+**Layer 2: Post-Model Confidence Check**
+If the image passes Layer 1, the Deep Learning model executes inference. Before any prediction is displayed, we apply a **method-aware OOD Rejection mechanism** that evaluates three independent heuristics—NV Bias Correction, Confidence Threshold, and Shannon Entropy—with thresholds that adapt dynamically to the selected inference method:
+
+**For Single Models** (e.g., MobileNetV2 alone):
+- NV Bias Correction: 40% if top class is NV
+- Confidence Threshold: 35%
+- Shannon Entropy: ≤ 1.8
+
+**For Weighted/Stacking Ensembles** (which naturally produce lower peak confidence):
+- NV Bias Correction: 30% if top class is NV
+- Confidence Threshold: 20%
+- Shannon Entropy: ≤ 1.85
+
+**For Rank-Based Voting (Borda Count)** (where max confidence is mathematically capped at ~28.6%):
+- The gate checks the **margin** between the 1st and 2nd place predictions instead of raw confidence. The top class must lead by at least 0.5%.
+
+These thresholds are deliberately kept lenient to avoid rejecting legitimate skin lesions with unusual or borderline presentations. When a rejection triggers at either layer, the user sees a red error banner reading "Image Rejected: Not a Valid Dermatoscopic Skin Lesion" along with the specific metric that failed. No diagnosis or Grad-CAM heatmap is shown. The principled long-term solution is a dedicated binary gatekeeper model (see Q11).
 
 ### Q9: Why did you choose Shannon Entropy over other uncertainty measures?
 **Answer**: Shannon Entropy is a well-established information-theoretic measure with several properties that make it particularly suitable for this application.
@@ -58,13 +76,21 @@ First, it captures the entire "spread" of a probability distribution in a single
 
 Second, unlike simpler alternatives such as using only the maximum predicted probability, entropy considers the shape of the entire distribution. Two predictions might both have a maximum confidence of 55%, but one could concentrate the remaining 45% on a single alternative class (low entropy, relatively confident), while the other spreads it evenly across all six remaining classes (high entropy, genuinely confused). Entropy distinguishes between these two cases in a way that a single confidence threshold alone cannot.
 
-The threshold of 1.2 was selected to provide a strict margin below the theoretical maximum of 1.946. The original threshold of 1.6 was found to be too permissive, allowing some ambiguous non-dermatoscopic inputs to pass through. Distributions exceeding 1.2 are sufficiently dispersed that accepting them as valid clinical predictions would be irresponsible.
-
 ### Q10: Why does the NV class need a separate, higher confidence threshold?
-**Answer**: The NV (Melanocytic Nevus) class requires a dedicated 85% confidence threshold — rather than the standard 70% applied to all other classes — because of the extreme class imbalance in the HAM10000 training dataset.
+**Answer**: The NV (Melanocytic Nevus) class requires a dedicated confidence threshold — higher than the standard applied to all other classes — because of the extreme class imbalance in the HAM10000 training dataset.
 
 The training set is composed of approximately 67% NV images, which means roughly two out of every three images the model learned from were Melanocytic Nevi. This creates a massive class prior bias in the learned softmax distribution: the model's internal feature representations are disproportionately tuned to NV-like patterns, and its output layer carries a strong statistical tendency to assign probability mass to NV.
 
-The practical consequence is that the softmax output inherits this bias, and any input containing skin-like texture — even if it is not a skin lesion — will trigger moderate NV confidence. During testing, a photograph of a human face was submitted to the model, and it returned a prediction of NV with approximately 65% confidence. The face contained natural skin colour and texture, which was sufficient to activate the NV-dominant features. Similarly, photographs of bare arms, shoulders, or any exposed skin surface would produce the same behaviour, with NV confidence typically falling in the 60--70% range.
+The practical consequence is that the softmax output inherits this bias, and any input containing skin-like texture — even if it is not a skin lesion — will trigger moderate NV confidence. During testing, a photograph of a human face was submitted to the model, and it returned a prediction of NV with approximately 65% confidence. The face contained natural skin colour and texture, which was sufficient to activate the NV-dominant features.
 
-Under the original 50% confidence gate, all of these non-lesion inputs would have been accepted as valid NV predictions, which is clinically dangerous and erodes user trust. The 85% NV-specific threshold forces the model to demonstrate very high certainty before an NV classification is permitted. This functions as a form of post-hoc calibration that compensates for dataset imbalance at inference time. Rather than retraining the entire model or artificially rebalancing the dataset — either of which would disturb all other class decision boundaries — this targeted gate addresses the single most problematic failure mode (NV defaulting) without affecting the classifier's performance on the remaining six diagnostic classes.
+The NV-specific threshold functions as a form of post-hoc calibration that compensates for dataset imbalance at inference time. Rather than retraining the entire model or artificially rebalancing the dataset — either of which would disturb all other class decision boundaries — this targeted gate addresses the single most problematic failure mode (NV defaulting) without affecting the classifier's performance on the remaining six diagnostic classes.
+
+### Q11: If a heuristic OOD gate has limitations, what is the ideal solution?
+**Answer**: The ideal solution is a **Two-Stage Pipeline** with a dedicated binary gatekeeper model. Rather than relying on confidence thresholds and entropy checks — which inherently create a trade-off between rejecting non-skin images and accepting borderline skin lesions — a small, lightweight binary classifier (e.g., a MobileNetV2 with a single sigmoid output) would be trained specifically to answer one question: *"Was this photo taken with a dermatoscope?"*
+
+The gatekeeper would be trained on two classes:
+- **Class 0 (Valid)**: Dermatoscopic images from the HAM10000 dataset.
+- **Class 1 (Invalid)**: Random images from ImageNet or Open Images (faces, animals, landscapes, furniture, etc.).
+
+This completely **decouples the OOD detection problem from the diagnostic classification problem**. The 7-class diagnostic models no longer need any confidence or entropy gates — they can predict freely on any input that passes the gatekeeper, even if confidence is low (which could legitimately represent a clinically ambiguous lesion). The gatekeeper model would be fast (~5 ms inference), small (~5 MB), and would not degrade the performance of the diagnostic ensemble in any way. This architecture is documented as a future work item in the project report.
+

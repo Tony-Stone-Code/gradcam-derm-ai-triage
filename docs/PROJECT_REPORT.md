@@ -2,10 +2,39 @@
 
 ## 1. Project Overview
 
-**Title**: X-Skin — Comparative Analysis of CNN Architectures for Dermoscopic Skin Lesion Classification
+### 1.1 Project Title
+**LEVERAGING TRANSFER LEARNING FOR EXPLAINABLE MULTI-CLASS CLASSIFICATION OF DERMATOLOGICAL CONDITIONS**
 
-**Objective**: Evaluate and compare four convolutional neural network architectures for automated classification of skin lesions from dermoscopic images, with the goal of selecting the optimal model for mobile deployment.
+### 1.2 Aim and Objectives
+**Aim**
+* This project aims to develop and evaluate an explainable deep learning framework for multi-class classification of dermatological lesions, capable of robustly rejecting out-of-distribution (OOD) inputs in a simulated clinical environment.
 
+**Objectives**
+* To preprocess and standardize the HAM10000 dataset, employing data augmentation techniques (rotation, scaling, and flipping) to address class imbalance and optimize feature extraction.
+* To implement and fine-tune Transfer Learning models based on MobileNetV2, ResNet50, VGG16, and EfficientNetB0 architectures, optimizing hyperparameters for 7-class skin lesion classification.
+* **To design and deploy advanced Mathematical Ensemble architectures (Weighted Soft-Voting, Rank-Based Borda Count, and Random Forest Stacking) to dramatically reduce false-negative rates compared to standalone baseline CNNs.**
+* To integrate Explainable AI (XAI) capabilities by implementing Gradient-weighted Class Activation Mapping (Grad-CAM), including a novel Pixel-Averaged Ensemble Grad-CAM technique.
+* To develop a Two-Layer Out-Of-Distribution (OOD) Defence architecture capable of filtering non-dermatoscopic inputs using mathematical image pre-checks (variance, edge density, HSV skin-tone tracking) and method-aware confidence gates.
+* To evaluate the model’s performance using standard metrics including Accuracy, Precision, Recall, F1-Score, and Confusion Matrices.
+
+### 1.3 Limitations and Delimitations
+**Limitations**
+* The study relies solely on the HAM10000 dataset, which may not fully represent the diversity of skin tones, lesion variations, and environmental conditions present in Ghana and sub-Saharan Africa.
+* Some lesion categories are underrepresented (e.g., DF), and synthetic data augmentation cannot fully replace real-world clinical diversity.
+* The study is limited to dermoscopic image classification and does not incorporate clinical metadata such as patient history, age, gender, or symptoms.
+* Model training is constrained by available academic GPU resources (e.g., Kaggle free tier), necessitating the use of lazy-loading memory management in the deployment phase.
+* Explainability is implemented using Grad-CAM only, without exploring other techniques like LIME or SHAP.
+* The system is a robust prototype but is not yet validated in a live clinical environment.
+
+**Delimitations**
+* The research is restricted to seven classes of pigmented skin lesions as defined in the HAM10000 dataset.
+* Only Convolutional Neural Network (CNN) architectures are considered (specifically MobileNetV2, ResNet50, VGG16, and EfficientNet-B0).
+* The scope focuses exclusively on Transfer Learning rather than training models from scratch.
+* Explainability is strictly limited to Gradient-weighted Class Activation Mapping (Grad-CAM).
+* Evaluation is conducted using standard performance metrics without incorporating advanced clinical trials.
+* The study is conducted strictly within an academic research environment and does not extend to commercial deployment.
+
+### 1.4 Dataset
 **Dataset**: HAM10000 (Human Against Machine with 10000 training images)
 - **Source**: International Skin Imaging Collaboration (ISIC)
 - **Size**: ~10,015 dermoscopic images
@@ -141,30 +170,53 @@ To provide a highly robust, mathematically distinct ensemble that is simple to d
 
 This approach guarantees that every model has exactly equal voting power, completely neutralizing any poorly calibrated model that consistently outputs `0.99` probabilities.
 
-### 3.10 Out-of-Distribution (OOD) Rejection
+### 3.10 Out-of-Distribution (OOD) Rejection: Two-Layer Defence Architecture
 A fundamental limitation of softmax-based classifiers is that the output layer always distributes exactly 100% probability across the defined classes, regardless of whether the input belongs to the training domain. An image of a landscape, a pet, or any non-dermatoscopic photograph will still receive a full probability distribution across the 7 skin lesion classes, producing a misleading diagnosis.
 
-To mitigate this, a **three-gate rejection mechanism** was implemented in the web application. All three gates must pass before a prediction is displayed to the user:
+To mitigate this, a **Two-Layer OOD Defence architecture** was implemented in the web application to robustly reject non-dermatoscopic images before and after model inference.
 
-**Gate 1 — NV Bias Correction (85% for NV)**: The HAM10000 training set is composed of approximately 67% Melanocytic Nevi (NV), which creates a strong prior bias in the learned softmax distribution. During testing, this bias produced a specific failure case: the model predicted NV on a photograph of a human face, because the face contained skin-like colour and texture sufficient to activate the NV-dominant features learned during training. To counteract this, if the top predicted class is NV, the system requires a confidence of at least 85% before accepting the prediction. This elevated threshold prevents the dominant training class from acting as a catch-all category for any input containing skin-like texture, including non-lesion photographs of faces, arms, or other exposed skin.
+#### Layer 1: Pre-Model Image Sanity Check
+Before the image is even passed to the neural network, a model-free statistical analysis is performed. This layer catches non-skin objects with skin-like textures (e.g., brown mousepads, leather, calculators) that might otherwise pass the downstream confidence thresholds.
+- **Pixel Standard Deviation**: Rejects solid colors or completely uniform surfaces.
+- **Edge Density**: Evaluates structural complexity using Canny edge detection, rejecting featureless blobs.
+- **HSV Skin-Tone Prevalence**: Ensures a minimum percentage of the image falls within human skin-tone color bounds, rejecting non-skin colored objects.
 
-**Gate 2 — Confidence Threshold (70%)**: The maximum predicted probability must be at least 70%. The threshold was raised from the original 50% because a genuine dermatoscopic lesion should produce strong activation in a well-trained classifier. Moderate confidence in the 50--70% range frequently corresponded to non-dermatoscopic inputs that happened to share superficial visual features with one or more lesion classes.
+#### Layer 2: Method-Aware Post-Model Confidence Check
+If the image passes the sanity check, it undergoes inference. The system then applies a method-aware rejection mechanism. It uses three gates — NV Bias Correction, Confidence Threshold, and Shannon Entropy — but applies **different thresholds depending on the inference method**, because different ensemble techniques produce mathematically different output distributions.
 
-**Gate 3 — Shannon Entropy (1.2)**: The Shannon entropy of the predicted probability distribution must not exceed 1.2 nats. Shannon entropy quantifies the uncertainty in a discrete probability distribution and is defined as:
+**Single Model Thresholds**
+When a single CNN is selected, the raw softmax output is well-calibrated:
+- **NV Bias Correction**: If the top class is NV, require at least 40% confidence.
+- **Confidence Threshold**: Maximum predicted probability must be at least 35%.
+- **Shannon Entropy**: `H(p) ≤ 1.8` nats.
+
+**Weighted Soft-Voting & Stacking Ensemble Thresholds**
+Ensemble methods spread probability mass, producing lower peak confidence. Thresholds are relaxed:
+- **NV Bias Correction**: 30% for NV.
+- **Confidence Threshold**: 20%.
+- **Shannon Entropy**: `H(p) ≤ 1.85` nats.
+
+**Rank-Based Voting (Borda Count) Thresholds**
+Borda count assigns ranks (0–6) to the classes instead of probabilities. The maximum possible normalised score is `24/84 ≈ 28.6%`. Thus, the gate checks the **margin** between the first-place and second-place predictions:
+- **Rank Margin**: The top class must lead the runner-up by at least 0.5% (`~0.4` rank points).
+
+**Shannon Entropy Formulation**
+Shannon entropy quantifies the uncertainty in a discrete probability distribution:
 
 ```
 H(p) = -Σ p_i × log(p_i)
 ```
 
-For a uniform distribution over 7 classes (the maximum-uncertainty case), the entropy is:
+For a uniform distribution over 7 classes (maximum uncertainty):
 
 ```
 H_max = log(7) ≈ 1.946 nats
 ```
 
-The threshold was tightened from the original 1.6 to 1.2 nats to enforce a stricter spread requirement. Distributions exceeding 1.2 entropy indicate that the model's probability mass is too dispersed across classes to represent a genuine clinical prediction.
+#### Limitations and Future Direction
+While the Two-Layer architecture significantly reduces false positives, the heuristic-based gates are deliberately kept lenient to minimise the risk of falsely rejecting genuine, atypical lesions. The proper solution remains a **dedicated binary gatekeeper model** (see Section 6, Future Work).
 
-**Combined Effect**: If any gate fails, the application displays a rejection message ("Not a Valid Dermatoscopic Skin Lesion") instead of a potentially harmful misdiagnosis. The three-gate design is deliberately conservative. The NV Bias Correction gate specifically addresses the dataset imbalance problem at inference time, functioning as a form of post-hoc calibration that prevents the 67% NV prior from producing false positive diagnoses on non-lesion skin images.
+**Combined Effect**: If any gate fails in either Layer 1 or Layer 2, the application displays a rejection message ("Not a Valid Dermatoscopic Skin Lesion") instead of a potentially harmful misdiagnosis. For Layer 2 rejections, the message provides context on the specific threshold (confidence, entropy, or rank margin) that was not met.
 
 ---
 
@@ -274,6 +326,7 @@ Different architectures learn different feature representations. The decoupled e
 3. **Extended Dataset**: Incorporate ISIC 2019/2020 datasets for more training data
 4. **Threshold Optimization**: Tune per-class decision thresholds for clinical sensitivity requirements
 5. **Patient Metadata Integration**: Incorporate patient metadata — age, sex, and anatomical location of the lesion — as additional input features to the stacking meta-learner. Clinical literature demonstrates that lesion demographics significantly influence diagnostic probability (e.g., melanoma incidence varies by anatomical site and patient age). Concatenating these structured features with the 28-dimensional CNN probability vector could improve the meta-learner's discriminative power, particularly for clinically ambiguous cases such as MEL vs. NV
+6. **Binary Gatekeeper Model for OOD Rejection**: The current heuristic-based OOD rejection gate (confidence threshold + Shannon entropy) is a pragmatic solution but has inherent limitations — it cannot reliably distinguish between a low-confidence skin lesion and a non-skin image, since both produce similar softmax distributions. The principled solution is a **Two-Stage Pipeline** architecture: a lightweight binary classifier (e.g., a small MobileNetV2 with a single sigmoid output) trained on dermatoscopic images vs. random non-skin images would serve as a "gatekeeper" before the 7-class diagnostic ensemble. This completely decouples the OOD detection problem from the diagnostic classification problem, ensuring that the diagnostic models' performance is never degraded by rejection logic. The gatekeeper model would be fast (~5 ms inference), small (~5 MB), and could be trained on the HAM10000 positive set combined with a negative set sampled from ImageNet or Open Images
 
 ---
 

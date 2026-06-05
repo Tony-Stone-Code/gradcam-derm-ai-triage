@@ -161,6 +161,60 @@ for each class:
 
 ---
 
+## Enhancement 11: Method-Aware OOD Gate
+**Date**: 2026-05-27
+**Updated**: 2026-06-05 — Thresholds loosened to avoid false rejections during live demos (see Enhancement 13)
+**Impact**: Fixes unjust rejection of valid images when using ensemble modes.
+
+**Problem**: The original OOD rejection gate enforced a strict 70% confidence threshold. Ensemble models (especially Weighted Soft-Voting and Stacking) naturally distribute probabilities across the models, resulting in mathematically lower peak confidences. Rank-based voting (Borda count) has a mathematical maximum confidence ceiling of ~28.6%, meaning it would always fail the original 70% gate.
+
+**Fix**: Refactored the OOD gate to use method-specific thresholds:
+- **Single Models**: Confidence ≥ 35%, Entropy ≤ 1.8, NV-Bias ≥ 40%
+- **Weighted/Stacking Ensembles**: Confidence ≥ 20%, Entropy ≤ 1.85, NV-Bias ≥ 30%
+- **Rank-Based Voting**: Margin between 1st and 2nd place ≥ 0.5%, since Borda probability is flatly capped at 28.6%.
+
+---
+
+## Enhancement 13: Lenient OOD Thresholds (Demo-Safe)
+**Date**: 2026-06-05
+**Impact**: Eliminates false rejections on legitimate skin lesions during live demonstrations.
+
+**Problem**: The initial OOD thresholds (e.g., 70% confidence, 1.2 entropy) were set conservatively to maximise rejection of non-skin images. However, this caused valid dermatoscopic images with borderline or atypical presentations to be incorrectly rejected — particularly when using ensemble methods, which inherently produce lower peak confidence. This created a significant risk of embarrassing false rejections during live academic demos.
+
+**Fix**: All thresholds were deliberately loosened. The heuristic-based OOD gate now functions as a first-line defence that rejects only egregiously invalid inputs (blank images, random objects) while allowing any plausible skin image through. The proper solution — a dedicated binary gatekeeper model trained on "dermatoscopic vs. non-dermatoscopic" images — is documented as future work in the PROJECT_REPORT.
+
+**Rationale**: For an academic project, it is far worse to reject a valid lesion during a live demo than to occasionally diagnose a non-skin image. The binary gatekeeper model would completely decouple OOD detection from diagnostic classification, eliminating this trade-off entirely.
+
+---
+
+## Enhancement 12: Multi-Heatmap Ensemble Grad-CAM
+**Date**: 2026-05-27
+**Impact**: Provides true explainability for the ensemble models instead of just showing the first model's attention.
+
+**Problem**: Previously, when an ensemble mode was selected, the Grad-CAM visualization only showed the attention map of the first model in the directory (usually EfficientNetB0), which did not accurately represent the "reasoning" of the full ensemble. Furthermore, different CNN architectures produce final feature maps of different dimensions (e.g., VGG16 vs ResNet50), causing array dimension mismatch crashes when attempting to average them.
+
+**Fix**:
+1. Generated individual Grad-CAM heatmaps for all 4 models during ensemble inference.
+2. Standardized spatial dimensions by resizing every model's raw heatmap to `224x224` via OpenCV (`cv2.resize`).
+3. Computed a **Pixel-Averaged Ensemble Heatmap** (`np.mean` across all 4 maps) to show the collective attention of the ensemble.
+4. Redesigned the UI to display the Averaged Heatmap alongside a 2x2 grid of the individual models' heatmaps so clinical users can see exactly how the ensemble arrived at its decision.
+
+---
+
+## Enhancement 14: Two-Layer OOD Defence Architecture
+**Date**: 2026-06-05
+**Impact**: Solves the issue of non-skin objects with skin-like textures (like brown mousepads or calculators) passing the ML thresholds.
+
+**Problem**: Despite the method-aware thresholds implemented in Enhancements 11 and 13, non-skin objects with uniform surfaces or skin-like colors (e.g., brown leather, mousepads, calculators) could still bypass the ML confidence check because they lack distinguishing non-skin features, leading the network to confidently predict a baseline class like NV.
+
+**Fix**: Implemented a "Two-Layer OOD Defence Architecture".
+- **Layer 1 (Pre-Model Image Sanity Check)**: A model-free image statistics check that occurs *before* any ML inference runs. It calculates Pixel Standard Deviation (to reject solid/uniform colors), Edge Density via Canny edge detection (to reject featureless blobs), and HSV Skin-Tone Prevalence (to reject non-skin colored objects).
+- **Layer 2 (Post-Model Confidence Check)**: The existing method-aware rejection mechanism.
+
+If an image fails Layer 1, it is immediately rejected without wasting compute, fully resolving the false positive issue on skin-like inanimate objects.
+
+---
+
 ## Results Tracker
 
 | Model | Version | Accuracy | Macro F1 | MEL Recall | Status |

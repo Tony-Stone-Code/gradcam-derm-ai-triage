@@ -88,8 +88,8 @@ The workflow of this project includes:
 **Aurel Elviolita Putri**
 Undergraduate Computer Science Student
 
-* LinkedIn: [https://linkedin.com/in/aurel-elviolita-putri](https://linkedin.com/in/aurel-elviolita-putri)
-* GitHub: [https://github.com/Aurelviolita](https://github.com/Aurelviolita)
+* LinkedIn: [https://linkedin.com/in/anthony-opoku-acheampong](https://linkedin.com/in/anthony-opoku-acheampong)
+* GitHub: [https://github.com/tony-stone-code](https://github.com/tony-stone-code)
 
 ---
 

@@ -1,0 +1,9 @@
+kaggle.json
+__pycache__/
+*.pyc
+~$*
+temp_notebook_code.txt
+temp_notebook_code_utf8.txt
+
+*.keras
+*.h5

@@ -1,0 +1,7 @@
+,Accuracy,Macro F1,Weighted F1
+VGG16,0.8493,0.7452,0.8555
+ResNet50,0.8643,0.7568,0.8645
+MobileNetV2,0.7625,0.5999,0.7675
+EfficientNetB0,0.7794,0.6459,0.7891
+Uniform Ensemble,0.8882,0.8164,0.8883
+⭐ Decoupled Ensemble,0.8872,0.809,0.8874

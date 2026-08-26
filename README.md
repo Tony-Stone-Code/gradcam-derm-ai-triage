@@ -1,11 +1,11 @@
-# X-Skin: Explainable Multi-Class Classification of Dermatological Conditions
+# Leveraging Transfer Learning for Explainable Multi-Class Classification of Dermatological Conditions
 
-This repository contains the codebase, documentation, and thesis materials for the **X-Skin** project—a robust, explainable deep learning framework designed for dermatological triage.
+This repository contains the codebase, documentation, and thesis materials for this project—a robust, explainable deep learning framework designed for dermatological triage.
 
 ## Project Overview
 Skin cancer presents a significant global health challenge, particularly in resource-constrained regions where specialized dermatologists are scarce. While automated triage systems offer a critical solution, existing deep learning models often act as "black boxes" and struggle with clinical safety (e.g., confidently misdiagnosing non-skin images).
 
-**X-Skin** proposes a heterogeneous deep learning ensemble framework to classify dermatoscopic images into seven disease categories using the **HAM10000 dataset**. 
+**This study** proposes a heterogeneous deep learning ensemble framework to classify dermatoscopic images into seven disease categories using the **HAM10000 dataset**. 
 
 ## Key Features
 *   **Mathematical Ensembling:** Synthesizes predictions from four architecturally diverse CNNs (VGG16, ResNet50, MobileNetV2, and EfficientNetB0) using a Random Forest Stacking Meta-Learner. The ensemble achieves a peak global accuracy of **89.52%** and a Macro F1-Score of **0.82**.

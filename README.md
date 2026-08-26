@@ -1,6 +1,6 @@
 # Leveraging Transfer Learning for Explainable Multi-Class Classification of Dermatological Conditions
 
-This repository contains the codebase, documentation, and thesis materials for this project—a robust, explainable deep learning framework designed for dermatological triage.
+This repository contains the codebase, documentation, and thesis materials for this project a robust, explainable deep learning framework designed for dermatological triage.
 
 ## Project Overview
 Skin cancer presents a significant global health challenge, particularly in resource-constrained regions where specialized dermatologists are scarce. While automated triage systems offer a critical solution, existing deep learning models often act as "black boxes" and struggle with clinical safety (e.g., confidently misdiagnosing non-skin images).
